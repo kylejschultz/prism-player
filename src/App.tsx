@@ -1,10 +1,10 @@
+import { preferenceStorage, finiteSettingNumber, defaultLowPerformanceMode } from "./startupSafety";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlbumArtworkContext, useAlbumArtwork } from "./albumArtwork";
 import { getErrorMessage } from "./errorMessage";
 import { listen } from "@tauri-apps/api/event";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { navidromeClient, navidromeKeys, type LyricLine } from "./data/navidrome";
 import { canPlayOriginal } from "./localPlayback";
@@ -269,6 +269,7 @@ export type Album = {
   name: string;
   artist: string;
   artistId?: string;
+  /** Album-level credits, including every co-primary artist. */
   artists?: ArtistCredit[];
   albumArtists?: ArtistCredit[];
   albumArtist?: string;
@@ -325,6 +326,7 @@ export type Song = {
   title: string;
   albumId?: string;
   artistId?: string;
+  /** Track performance credits; these do not establish album ownership. */
   artists?: ArtistCredit[];
   albumArtists?: ArtistCredit[];
   albumArtist?: string;
@@ -598,7 +600,7 @@ const defaultSettings: AppSettings = {
   lastSeenWhatsNewVersion: "",
   coverWashEnabled: true,
   colorTheme: "prism",
-  lowPerformanceMode: false,
+  lowPerformanceMode: defaultLowPerformanceMode(),
   showSharedPlaylists: true,
   radioStationUrl: "",
   radioStationUrls: [],
@@ -737,7 +739,7 @@ function getArtistTopSongs(artist: ArtistDetail, librarySongs: Song[], listening
 
 function readStoredConfig(): StoredNavidromeConfig | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = preferenceStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredNavidromeConfig;
     if (!parsed.serverUrl || !parsed.username) return null;
@@ -816,14 +818,14 @@ function normalizeRadioStationNames(values: Record<string, string> | undefined, 
 
 function loadStoredSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
+    const raw = preferenceStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaultSettings;
     const parsed = JSON.parse(raw) as Partial<AppSettings> & { defaultVolume?: number };
     const activeStation = normalizeStationUrl(parsed.radioStationUrl ?? "");
     const radioStationUrls = normalizeRadioStationList([...(parsed.radioStationUrls ?? []), activeStation]);
 
     return {
-      lastVolume: clampNumber(Number(parsed.lastVolume ?? parsed.defaultVolume ?? defaultSettings.lastVolume), 0, 1),
+      lastVolume: finiteSettingNumber(parsed.lastVolume ?? parsed.defaultVolume, defaultSettings.lastVolume, 0, 1),
       defaultAlbumView: parsed.defaultAlbumView === "list" ? "list" : "art",
       defaultArtistView: parsed.defaultArtistView === "art" ? "art" : "list",
       homeShelfView: parsed.homeShelfView === "art" ? "art" : "list",
@@ -834,12 +836,12 @@ function loadStoredSettings(): AppSettings {
       lastSeenWhatsNewVersion: typeof parsed.lastSeenWhatsNewVersion === "string" ? parsed.lastSeenWhatsNewVersion : "",
       coverWashEnabled: parsed.coverWashEnabled ?? defaultSettings.coverWashEnabled,
       colorTheme: colorThemes.some((theme) => theme.id === parsed.colorTheme) ? parsed.colorTheme as ColorTheme : defaultSettings.colorTheme,
-      lowPerformanceMode: Boolean(parsed.lowPerformanceMode),
+      lowPerformanceMode: typeof parsed.lowPerformanceMode === "boolean" ? parsed.lowPerformanceMode : defaultSettings.lowPerformanceMode,
       showSharedPlaylists: parsed.showSharedPlaylists ?? defaultSettings.showSharedPlaylists,
       radioStationUrl: activeStation || radioStationUrls[0] || defaultSettings.radioStationUrl,
       radioStationUrls,
       radioStationNames: normalizeRadioStationNames(parsed.radioStationNames, radioStationUrls),
-      trackTransitionSeconds: clampNumber(Number(parsed.trackTransitionSeconds ?? defaultSettings.trackTransitionSeconds), 0, 12),
+      trackTransitionSeconds: finiteSettingNumber(parsed.trackTransitionSeconds, defaultSettings.trackTransitionSeconds, 0, 12),
       flacCompatibility: parsed.flacCompatibility === true,
     };
   } catch {
@@ -849,10 +851,10 @@ function loadStoredSettings(): AppSettings {
 
 function getInstallId() {
   try {
-    const existing = localStorage.getItem(INSTALL_ID_KEY);
+    const existing = preferenceStorage.getItem(INSTALL_ID_KEY);
     if (existing) return existing;
     const installId = crypto.randomUUID();
-    localStorage.setItem(INSTALL_ID_KEY, installId);
+    preferenceStorage.setItem(INSTALL_ID_KEY, installId);
     return installId;
   } catch {
     return "unknown-install";
@@ -913,7 +915,7 @@ async function sendAnalyticsPing(libraryData?: LibraryData) {
 
 function loadLastPlayedTrack() {
   try {
-    const raw = localStorage.getItem(LAST_PLAYED_TRACK_KEY);
+    const raw = preferenceStorage.getItem(LAST_PLAYED_TRACK_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<Song>;
     return typeof parsed.id === "string" && typeof parsed.title === "string" ? (parsed as Song) : null;
@@ -924,7 +926,7 @@ function loadLastPlayedTrack() {
 
 function loadListeningHistory(): ListeningHistoryEntry[] {
   try {
-    const raw = localStorage.getItem(LISTENING_HISTORY_KEY);
+    const raw = preferenceStorage.getItem(LISTENING_HISTORY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -993,7 +995,7 @@ function playbackSnapshotForSingleTrack(track: Song): PlaybackSnapshot {
 
 function loadPlaybackSnapshot(): PlaybackSnapshot | null {
   try {
-    const raw = localStorage.getItem(PLAYBACK_STATE_KEY);
+    const raw = preferenceStorage.getItem(PLAYBACK_STATE_KEY);
     if (!raw) {
       const lastPlayedTrack = loadLastPlayedTrack();
       return lastPlayedTrack ? playbackSnapshotForSingleTrack(lastPlayedTrack) : null;
@@ -1002,8 +1004,8 @@ function loadPlaybackSnapshot(): PlaybackSnapshot | null {
     const queue = Array.isArray(parsed.queue) ? parsed.queue.filter(isStoredSong) : [];
     const storedSourceQueue = Array.isArray(parsed.sourceQueue) ? parsed.sourceQueue.filter(isStoredSong) : [];
     const sourceQueue = sameSongIds(queue, storedSourceQueue) ? storedSourceQueue : queue;
-    const currentIndex = Math.round(clampNumber(Number(parsed.currentIndex ?? 0), 0, Math.max(queue.length - 1, 0)));
-    const position = clampNumber(Number(parsed.position ?? 0), 0, 24 * 60 * 60);
+    const currentIndex = Math.round(finiteSettingNumber(parsed.currentIndex, 0, 0, Math.max(queue.length - 1, 0)));
+    const position = finiteSettingNumber(parsed.position, 0, 0, 24 * 60 * 60);
     const shuffleEnabled = parsed.shuffleEnabled === true;
     const repeatMode = parsed.repeatMode === "all" || parsed.repeatMode === "one" ? parsed.repeatMode : "off";
 
@@ -1016,7 +1018,7 @@ function loadPlaybackSnapshot(): PlaybackSnapshot | null {
 
 function loadStoredBoolean(key: string, fallback: boolean) {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = preferenceStorage.getItem(key);
     if (raw == null) return fallback;
     return raw === "true";
   } catch {
@@ -1026,8 +1028,7 @@ function loadStoredBoolean(key: string, fallback: boolean) {
 
 function loadStoredNumber(key: string, fallback: number, min: number, max: number) {
   try {
-    const value = Number(localStorage.getItem(key));
-    return Number.isFinite(value) ? clampNumber(value, min, max) : fallback;
+    return finiteSettingNumber(preferenceStorage.getItem(key), fallback, min, max);
   } catch {
     return fallback;
   }
@@ -2014,7 +2015,8 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.prismTheme = appSettings.colorTheme;
-  }, [appSettings.colorTheme]);
+    document.documentElement.dataset.prismReducedEffects = String(appSettings.lowPerformanceMode);
+  }, [appSettings.colorTheme, appSettings.lowPerformanceMode]);
   const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdate | null>(null);
   const [updateCheckStatus, setUpdateCheckStatus] = useState<"idle" | "checking" | "up-to-date" | "available" | "error">("idle");
   const [status, setStatus] = useState<ConnectionStatus>("idle");
@@ -2035,7 +2037,7 @@ export function App() {
   const [setupOpen, setSetupOpen] = useState(() => !loadStoredConfig());
   const [detailSelection, setDetailSelection] = useState<DetailSelection>(null);
   const [artistAlbumOrder, setArtistAlbumOrder] = useState<ArtistAlbumOrder>(() => {
-    try { return localStorage.getItem("prism-player.artistAlbumOrder") === "oldest" ? "oldest" : "newest"; } catch { return "newest"; }
+    try { return preferenceStorage.getItem("prism-player.artistAlbumOrder") === "oldest" ? "oldest" : "newest"; } catch { return "newest"; }
   });
   const artistPlaybackRequestRef = useRef(0);
   const artistPlaybackRetryRef = useRef<(() => void) | null>(null);
@@ -2050,7 +2052,7 @@ export function App() {
   function changeArtistAlbumOrder(order: ArtistAlbumOrder) {
     cancelArtistPlayback();
     setArtistAlbumOrder(order);
-    try { localStorage.setItem("prism-player.artistAlbumOrder", order); } catch { /* Retain the session preference. */ }
+    try { preferenceStorage.setItem("prism-player.artistAlbumOrder", order); } catch { /* Retain the session preference. */ }
   }
 
   useEffect(() => {
@@ -2106,7 +2108,7 @@ export function App() {
   const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>("queue");
   const [playbackPanes, setPlaybackPanes] = useState<PlaybackPanes>(() => {
     try {
-      const stored = localStorage.getItem(PLAYBACK_PANES_KEY);
+      const stored = preferenceStorage.getItem(PLAYBACK_PANES_KEY);
       return stored === "queue" || stored === "lyrics" ? stored : "both";
     } catch { return "both"; }
   });
@@ -2371,13 +2373,8 @@ export function App() {
     if (now - lastNotification < cooldownMs) return;
 
     try {
-      let granted = await isPermissionGranted();
-      if (!granted) granted = (await requestPermission()) === "granted";
-      if (!granted) return;
-      if (isAppForegrounded()) return;
-
       desktopNotificationTimesRef.current.set(key, now);
-      sendNotification({ title, body });
+      await invoke("send_desktop_notification", { title, body });
     } catch {
       // Native notifications are optional: preview builds and restricted OS
       // notification settings must never interrupt playback.
@@ -2494,7 +2491,7 @@ export function App() {
             ? { ...entry, playedSeconds: Math.max(entry.playedSeconds, Math.round(seconds)), completed: entry.completed || completed }
             : entry,
         );
-        localStorage.setItem(LISTENING_HISTORY_KEY, JSON.stringify(next));
+        preferenceStorage.setItem(LISTENING_HISTORY_KEY, JSON.stringify(next));
         return next;
       });
       return;
@@ -2514,14 +2511,14 @@ export function App() {
 
     setListeningHistory((previous) => {
       const next = [entry, ...previous].slice(0, 250);
-      localStorage.setItem(LISTENING_HISTORY_KEY, JSON.stringify(next));
+      preferenceStorage.setItem(LISTENING_HISTORY_KEY, JSON.stringify(next));
       return next;
     });
   }
 
   function clearListeningHistory() {
     setListeningHistory([]);
-    localStorage.removeItem(LISTENING_HISTORY_KEY);
+    preferenceStorage.removeItem(LISTENING_HISTORY_KEY);
   }
   const favoriteIds = useMemo<FavoriteIds>(
     () => ({
@@ -2561,7 +2558,7 @@ export function App() {
     const normalizedSettings = normalizeAppSettings(nextSettings);
 
     setAppSettings(normalizedSettings);
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalizedSettings));
+    preferenceStorage.setItem(SETTINGS_KEY, JSON.stringify(normalizedSettings));
   }
 
   function dismissWhatsNew() {
@@ -2776,13 +2773,13 @@ export function App() {
 
   function setRightPanelState(open: boolean) {
     setRightPanelOpen(open);
-    try { localStorage.setItem(RIGHT_PANEL_OPEN_KEY, String(open)); } catch { /* The sidebar still works without storage. */ }
+    try { preferenceStorage.setItem(RIGHT_PANEL_OPEN_KEY, String(open)); } catch { /* The sidebar still works without storage. */ }
     if (!open) rightPanelToggleRef.current?.focus();
   }
 
   function setPlaybackPanesState(panes: PlaybackPanes) {
     setPlaybackPanes(panes);
-    try { localStorage.setItem(PLAYBACK_PANES_KEY, panes); } catch { /* Keep the session preference when storage is unavailable. */ }
+    try { preferenceStorage.setItem(PLAYBACK_PANES_KEY, panes); } catch { /* Keep the session preference when storage is unavailable. */ }
   }
 
   function togglePlaybackPane(pane: "queue" | "lyrics") {
@@ -2803,24 +2800,24 @@ export function App() {
 
   function setLibraryExpandedState(expanded: boolean) {
     setLibraryExpanded(expanded);
-    localStorage.setItem(LIBRARY_EXPANDED_KEY, String(expanded));
+    preferenceStorage.setItem(LIBRARY_EXPANDED_KEY, String(expanded));
   }
 
   function setSidebarCollapsedState(collapsed: boolean) {
     setSidebarCollapsed(collapsed);
-    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed));
+    preferenceStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed));
   }
 
   function setSidebarWidthState(nextWidth: number) {
     const width = clampNumber(nextWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
     setSidebarWidth(width);
-    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
+    preferenceStorage.setItem(SIDEBAR_WIDTH_KEY, String(width));
   }
 
   function setRightSidebarWidthState(nextWidth: number) {
     const width = clampNumber(nextWidth, RIGHT_SIDEBAR_MIN_WIDTH, RIGHT_SIDEBAR_MAX_WIDTH);
     setRightSidebarWidth(width);
-    localStorage.setItem(RIGHT_SIDEBAR_WIDTH_KEY, String(width));
+    preferenceStorage.setItem(RIGHT_SIDEBAR_WIDTH_KEY, String(width));
   }
 
   function beginSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
@@ -2839,7 +2836,7 @@ export function App() {
     };
     const handleEnd = () => {
       document.body.classList.remove("sidebar-resizing");
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(nextWidth));
+      preferenceStorage.setItem(SIDEBAR_WIDTH_KEY, String(nextWidth));
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleEnd);
       window.removeEventListener("pointercancel", handleEnd);
@@ -2864,7 +2861,7 @@ export function App() {
     };
     const handleEnd = () => {
       document.body.classList.remove("right-sidebar-resizing");
-      localStorage.setItem(RIGHT_SIDEBAR_WIDTH_KEY, String(nextWidth));
+      preferenceStorage.setItem(RIGHT_SIDEBAR_WIDTH_KEY, String(nextWidth));
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleEnd);
       window.removeEventListener("pointercancel", handleEnd);
@@ -2884,7 +2881,7 @@ export function App() {
 
     if (enabled) {
       void sendAnalyticsPing(libraryData)
-        .then(() => localStorage.setItem(ANALYTICS_LAST_PING_KEY, new Date().toISOString()))
+        .then(() => preferenceStorage.setItem(ANALYTICS_LAST_PING_KEY, new Date().toISOString()))
         .catch(() => undefined);
     }
   }
@@ -3882,13 +3879,13 @@ export function App() {
 
   function persistPlaybackSnapshot(positionOverride = position) {
     if (!queue.length) {
-      localStorage.removeItem(PLAYBACK_STATE_KEY);
+      preferenceStorage.removeItem(PLAYBACK_STATE_KEY);
       return;
     }
 
     const safeIndex = Math.min(Math.max(currentIndex, 0), queue.length - 1);
     const safePosition = clampNumber(positionOverride, 0, 24 * 60 * 60);
-    localStorage.setItem(
+    preferenceStorage.setItem(
       PLAYBACK_STATE_KEY,
       JSON.stringify({
         queue,
@@ -4119,9 +4116,9 @@ export function App() {
     setArtworkCatalogKey("");
     catalogSongsCompleteRef.current = false;
     setArtistImageCache({});
-    localStorage.removeItem(STORAGE_KEY);
-    localStorage.removeItem(LAST_PLAYED_TRACK_KEY);
-    localStorage.removeItem(PLAYBACK_STATE_KEY);
+    preferenceStorage.removeItem(STORAGE_KEY);
+    preferenceStorage.removeItem(LAST_PLAYED_TRACK_KEY);
+    preferenceStorage.removeItem(PLAYBACK_STATE_KEY);
     setConfig(null);
     setForm(emptyConfig);
     setListenerName("");
@@ -4375,14 +4372,14 @@ export function App() {
     if (!appSettings.analyticsEnabled) return;
     if (config && libraryStatus !== "ready") return;
 
-    const lastPing = localStorage.getItem(ANALYTICS_LAST_PING_KEY);
+    const lastPing = preferenceStorage.getItem(ANALYTICS_LAST_PING_KEY);
     const lastPingTime = lastPing ? new Date(lastPing).getTime() : 0;
     const shouldPing = !lastPingTime || Date.now() - lastPingTime > 12 * 60 * 60 * 1000;
 
     if (!shouldPing) return;
 
     void sendAnalyticsPing(libraryData)
-      .then(() => localStorage.setItem(ANALYTICS_LAST_PING_KEY, new Date().toISOString()))
+      .then(() => preferenceStorage.setItem(ANALYTICS_LAST_PING_KEY, new Date().toISOString()))
       .catch(() => undefined);
   }, [appSettings.analyticsEnabled, config, libraryData, libraryStatus]);
 
@@ -4612,7 +4609,7 @@ export function App() {
   useEffect(() => {
     if (!currentTrack) return;
     setLastPlayedTrack(currentTrack);
-    localStorage.setItem(LAST_PLAYED_TRACK_KEY, JSON.stringify(currentTrack));
+    preferenceStorage.setItem(LAST_PLAYED_TRACK_KEY, JSON.stringify(currentTrack));
   }, [currentTrack]);
 
   useEffect(() => {
@@ -4675,7 +4672,7 @@ export function App() {
 
   useEffect(() => {
     if (!queue.length) {
-      localStorage.removeItem(PLAYBACK_STATE_KEY);
+      preferenceStorage.removeItem(PLAYBACK_STATE_KEY);
       return;
     }
 
@@ -5884,7 +5881,7 @@ function RightSidebar({
   const [paneHeight, setPaneHeight] = useState(0);
   const [splitShare, setSplitShare] = useState(() => {
     try {
-      const stored = localStorage.getItem(PLAYBACK_SPLIT_KEY);
+      const stored = preferenceStorage.getItem(PLAYBACK_SPLIT_KEY);
       const value = stored == null ? 0.375 : Number(stored);
       return Number.isFinite(value) ? clampNumber(value, 0, 1) : 0.375;
     } catch { return 0.375; }
@@ -5909,7 +5906,7 @@ function RightSidebar({
     const maximum = height ? 1 - 112 * scale / height : 1;
     const bounded = clampNumber(nextShare, minimum, maximum);
     setSplitShare(bounded);
-    try { localStorage.setItem(PLAYBACK_SPLIT_KEY, String(bounded)); } catch { /* Resizing still works without preference storage. */ }
+    try { preferenceStorage.setItem(PLAYBACK_SPLIT_KEY, String(bounded)); } catch { /* Resizing still works without preference storage. */ }
   }
 
   useEffect(() => {
@@ -6646,7 +6643,7 @@ function SettingsView({
   const [confirmingSettingsReset, setConfirmingSettingsReset] = useState(false);
   const [installId, setInstallId] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(INSTALL_ID_KEY);
+      return preferenceStorage.getItem(INSTALL_ID_KEY);
     } catch {
       return null;
     }
@@ -6654,7 +6651,7 @@ function SettingsView({
 
   useEffect(() => {
     try {
-      setInstallId(localStorage.getItem(INSTALL_ID_KEY));
+      setInstallId(preferenceStorage.getItem(INSTALL_ID_KEY));
     } catch {
       setInstallId(null);
     }

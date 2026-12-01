@@ -20,6 +20,15 @@ const prismOneHighlights = [
 
 export const WHATS_NEW_RELEASES: WhatsNewRelease[] = [
   {
+    version: "1.2.1",
+    introduction: "More reliable startup, complete collaborative artist credits, and the current Prism logo in macOS notifications.",
+    highlights: [
+      "Collaborative albums appear under every co-primary artist, with complete album playback and guest appearances kept separate.",
+      "macOS notifications use Apple's current notification system and Prism's current app icon.",
+      "Prism stays usable when optional saved preferences cannot be read or written, repairs invalid playback settings, and offers a recovery screen for startup errors. New Windows installs start with reduced visual effects while keeping existing saved choices.",
+    ],
+  },
+  {
     version: "1.2.0",
     introduction: "More control over your queue and lyrics, clearer artist pages, and easier album track selection.",
     highlights: [

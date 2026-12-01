@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { WHATS_NEW_RELEASES } from '../src/whatsNew.ts';
 
 const appVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -1582,9 +1583,11 @@ test('returning users can read grouped release notes in short windows and About 
   await expect(modal.getByText('The highlights', { exact: true })).toBeVisible();
   await modal.screenshot({ path: test.info().outputPath('release-highlights.png') });
   await page.setViewportSize({ width: 980, height: 640 });
-  await modal.getByText('Optional macOS FLAC compatibility', { exact: false }).scrollIntoViewIfNeeded();
-  await expect(modal.getByText('Also in this update', { exact: true })).toBeVisible();
-  await expect(modal.getByText('using extra startup time and memory', { exact: false })).toBeVisible();
+  const release = WHATS_NEW_RELEASES.find(entry => entry.version === appVersion);
+  const lastChange = release.additionalChanges?.at(-1);
+  await modal.getByText(lastChange ?? release.highlights.at(-1), { exact: true }).scrollIntoViewIfNeeded();
+  if (lastChange) await expect(modal.getByText('Also in this update', { exact: true })).toBeVisible();
+  await expect(modal.getByText(lastChange ?? release.highlights.at(-1), { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Got it', exact: true }).scrollIntoViewIfNeeded();
   await modal.screenshot({ path: test.info().outputPath('release-additional-short-window.png') });
   await page.getByRole('button', { name: 'Got it', exact: true }).click();
@@ -1593,8 +1596,8 @@ test('returning users can read grouped release notes in short windows and About 
   await page.getByText('Changelog', { exact: true }).click();
   const current = page.locator('.about-changelog article').filter({ has: page.getByRole('heading', { name: `Prism ${appVersion}`, exact: true }) });
   await expect(current.getByText('The highlights', { exact: true })).toBeVisible();
-  await current.getByText('Also in this update', { exact: true }).scrollIntoViewIfNeeded();
-  await expect(current.getByText('Also in this update', { exact: true })).toBeVisible();
+  await current.getByText(lastChange ?? release.highlights.at(-1), { exact: true }).scrollIntoViewIfNeeded();
+  if (lastChange) await expect(current.getByText('Also in this update', { exact: true })).toBeVisible();
   if (appVersion === '1.1.0') await expect(page.locator('.about-changelog').getByRole('heading',{name:'Prism 1.2.0',exact:true})).toHaveCount(0);
   const previous = page.locator('.about-changelog article').filter({ has: page.getByRole('heading', { name: 'Prism 1.0.0', exact: true }) });
   await expect(previous.getByText('The highlights', { exact: true })).toHaveCount(0);
@@ -2040,5 +2043,53 @@ test('installed 1.2 uses bundled curated notes and keeps older releases in About
   await page.getByText('Changelog',{exact:true}).click();
   await expect(page.locator('.about-changelog').getByRole('heading',{name:'Prism 1.2.0',exact:true})).toBeVisible();
   await expect(page.locator('.about-changelog').getByRole('heading',{name:'Prism 1.1.0',exact:true})).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+
+for (const fails of [false, true]) test(`background track notifications use the native bridge; rejected=${fails}`, async ({ page }) => {
+  const { errors } = await fixture(page);
+  await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  await page.evaluate(fail => {
+    window.notificationCalls = [];
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === 'send_desktop_notification') {
+        window.notificationCalls.push(args);
+        if (fail) throw new Error('Notifications unavailable');
+        return null;
+      }
+      if (command.startsWith('plugin:notification|')) throw new Error('Legacy notification path used');
+      return invoke(command, args);
+    };
+    document.hasFocus = () => false;
+  }, fails);
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.notificationCalls)).toEqual([
+    { title: baseSongs[1].title, body: artist.name },
+  ]);
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  // A different track uses the same notification key and must respect its cooldown.
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  expect(await page.evaluate(() => window.notificationCalls.length)).toBe(1);
+  expect(errors).toEqual([]);
+});
+
+test('foreground playback suppresses native notifications', async ({ page }) => {
+  const { errors } = await fixture(page);
+  await page.evaluate(() => {
+    window.notificationCalls = [];
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === 'send_desktop_notification') window.notificationCalls.push(args);
+      return invoke(command, args);
+    };
+    document.hasFocus = () => true;
+  });
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.notificationCalls)).toEqual([]);
   expect(errors).toEqual([]);
 });
