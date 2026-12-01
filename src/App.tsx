@@ -4,7 +4,6 @@ import { AlbumArtworkContext, useAlbumArtwork } from "./albumArtwork";
 import { getErrorMessage } from "./errorMessage";
 import { listen } from "@tauri-apps/api/event";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { navidromeClient, navidromeKeys, type LyricLine } from "./data/navidrome";
 import { canPlayOriginal } from "./localPlayback";
@@ -2373,13 +2372,8 @@ export function App() {
     if (now - lastNotification < cooldownMs) return;
 
     try {
-      let granted = await isPermissionGranted();
-      if (!granted) granted = (await requestPermission()) === "granted";
-      if (!granted) return;
-      if (isAppForegrounded()) return;
-
       desktopNotificationTimesRef.current.set(key, now);
-      sendNotification({ title, body });
+      await invoke("send_desktop_notification", { title, body });
     } catch {
       // Native notifications are optional: preview builds and restricted OS
       // notification settings must never interrupt playback.
