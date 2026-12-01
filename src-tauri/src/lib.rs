@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux_credentials;
 mod window_placement;
+mod desktop_notifications;
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use keyring::Entry;
@@ -251,7 +252,8 @@ pub fn run() {
             get_navidrome_password,
             set_navidrome_password,
             clear_navidrome_password,
-            get_native_architecture
+            get_native_architecture,
+            desktop_notifications::send_desktop_notification
         ])
         .build(tauri::generate_context!())
         .expect("error while building Prism Player")

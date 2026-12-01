@@ -2574,6 +2574,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.1",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -2865,8 +2867,12 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 name = "prism-player"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "discord-rich-presence",
  "keyring",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "objc2-web-kit",
  "secret-service",
  "serde",
