@@ -2,13 +2,10 @@
 
 ## [1.2.1](https://github.com/kylejschultz/prism-player/compare/v1.2.0...v1.2.1) (2026-12-02)
 
-
 ### Bug Fixes
 
-* include collaborative albums for every co-primary artist ([09568ca](https://github.com/kylejschultz/prism-player/commit/09568ca30d3209e9f3652dc587fbb8e3d864fcdb))
-* include collaborative albums for every co-primary artist ([dac0cbd](https://github.com/kylejschultz/prism-player/commit/dac0cbdd4dedf6c00ea39e658c4306ef5a7c78e8))
-* prepare 1.2.1 maintenance release ([bd98587](https://github.com/kylejschultz/prism-player/commit/bd9858717fd30f59c6aa553e8ff0e39d24a0274f))
-* refresh macOS notifications and recover startup settings ([#254](https://github.com/kylejschultz/prism-player/issues/254)) ([6790e9e](https://github.com/kylejschultz/prism-player/commit/6790e9e89eb2907dfd2564b7410bc02c2ff57111))
+* Include collaborative albums for every co-primary artist ([#252](https://github.com/kylejschultz/prism-player/pull/252)).
+* Use the current Prism logo in macOS notifications and recover from startup preference failures ([#254](https://github.com/kylejschultz/prism-player/pull/254)).
 
 ## [1.2.0](https://github.com/kylejschultz/prism-player/compare/v1.1.0...v1.2.0) (2026-11-05)
 
