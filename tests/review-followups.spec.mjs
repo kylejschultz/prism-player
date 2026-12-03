@@ -1577,13 +1577,17 @@ test('unplayed Home fills the listening slot with a working library action', asy
 test('returning users can read grouped release notes in short windows and About without setup', async ({ page }) => {
   const { errors } = await fixture(page, { unread: true });
   const modal = page.locator('.whats-new-modal');
+  const release = WHATS_NEW_RELEASES.find(entry => entry.version === appVersion);
+  const grouped = Boolean(release.additionalChanges?.length);
   await expect(modal).toBeVisible();
   await expect(page.locator('.setup-modal')).toHaveCount(0);
   await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(1);
-  await expect(modal.getByText('The highlights', { exact: true })).toBeVisible();
+  await expect(modal.getByRole('heading', { name: `Prism ${appVersion}`, exact: true })).toBeVisible();
+  await expect(modal.getByText(release.introduction, { exact: true })).toBeVisible();
+  if (grouped) await expect(modal.getByText('The highlights', { exact: true })).toBeVisible();
+  else await expect(modal.getByText('The highlights', { exact: true })).toHaveCount(0);
   await modal.screenshot({ path: test.info().outputPath('release-highlights.png') });
   await page.setViewportSize({ width: 980, height: 640 });
-  const release = WHATS_NEW_RELEASES.find(entry => entry.version === appVersion);
   const lastChange = release.additionalChanges?.at(-1);
   await modal.getByText(lastChange ?? release.highlights.at(-1), { exact: true }).scrollIntoViewIfNeeded();
   if (lastChange) await expect(modal.getByText('Also in this update', { exact: true })).toBeVisible();
@@ -1595,7 +1599,8 @@ test('returning users can read grouped release notes in short windows and About 
   await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByText('Changelog', { exact: true }).click();
   const current = page.locator('.about-changelog article').filter({ has: page.getByRole('heading', { name: `Prism ${appVersion}`, exact: true }) });
-  await expect(current.getByText('The highlights', { exact: true })).toBeVisible();
+  if (grouped) await expect(current.getByText('The highlights', { exact: true })).toBeVisible();
+  else await expect(current.getByText('The highlights', { exact: true })).toHaveCount(0);
   await current.getByText(lastChange ?? release.highlights.at(-1), { exact: true }).scrollIntoViewIfNeeded();
   if (lastChange) await expect(current.getByText('Also in this update', { exact: true })).toBeVisible();
   if (appVersion === '1.1.0') await expect(page.locator('.about-changelog').getByRole('heading',{name:'Prism 1.2.0',exact:true})).toHaveCount(0);
