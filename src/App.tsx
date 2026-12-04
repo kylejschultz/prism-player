@@ -5,7 +5,7 @@ import { AlbumArtworkContext, useAlbumArtwork } from "./albumArtwork";
 import { getErrorMessage } from "./errorMessage";
 import { listen } from "@tauri-apps/api/event";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { navidromeClient, navidromeKeys, type LyricLine } from "./data/navidrome";
 import { canPlayOriginal } from "./localPlayback";
 import { isFlac } from "./flacCompatibility";
@@ -303,7 +303,6 @@ export type LibraryData = {
   recentAlbums: Album[];
   recentlyPlayedAlbums: Album[];
   frequentAlbums: Album[];
-  artists: Artist[];
   playlists: Playlist[];
   favorites: {
     artists: Artist[];
@@ -311,6 +310,8 @@ export type LibraryData = {
     songs: Song[];
   };
 };
+
+type CachedLibraryData = LibraryData & { artists?: Artist[] };
 
 export type SearchResults = {
   artists: Artist[];
@@ -574,12 +575,13 @@ const emptySearchResults: SearchResults = {
   playlists: [],
 };
 
+const emptyArtists: Artist[] = [];
+
 const emptyLibraryData: LibraryData = {
   albums: [],
   recentAlbums: [],
   recentlyPlayedAlbums: [],
   frequentAlbums: [],
-  artists: [],
   playlists: [],
   favorites: {
     artists: [],
@@ -883,17 +885,17 @@ function isDevRuntime() {
   return Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV);
 }
 
-function getLibraryStats(libraryData?: LibraryData) {
+function getLibraryStats(libraryData?: LibraryData, artistCount?: number) {
   if (!libraryData) return {};
 
   return {
-    artist_count: libraryData.artists.length,
+    artist_count: artistCount,
     album_count: libraryData.albums.length,
     song_count: libraryData.albums.reduce((total, album) => total + (album.songCount ?? 0), 0),
   };
 }
 
-async function sendAnalyticsPing(libraryData?: LibraryData) {
+async function sendAnalyticsPing(libraryData?: LibraryData, artistCount?: number) {
   const isDev = isDevRuntime();
 
   await fetch(BEACON_ENDPOINT, {
@@ -908,7 +910,7 @@ async function sendAnalyticsPing(libraryData?: LibraryData) {
       channel: isDev ? "dev" : "release",
       os: getRuntimePlatform(),
       dev: isDev,
-      ...getLibraryStats(libraryData),
+      ...getLibraryStats(libraryData, artistCount),
     }),
   });
 }
@@ -1737,7 +1739,7 @@ function scanHasAdvanced(previous: string, next: string) {
   return previous !== next;
 }
 
-async function fetchLibrary(config: NavidromeConfig): Promise<LibraryData> {
+async function fetchLibrary(config: NavidromeConfig): Promise<CachedLibraryData> {
   const [albums, recentAlbumResponse, recentlyPlayedResponse, frequentAlbumResponse, artistResponse, playlistResponse, starredResponse] = await Promise.all([
     fetchAlbumLibrary(config),
     navidromeRequest<{ albumList2?: { album?: Album[] } }>(config, "getAlbumList2", {
@@ -2023,6 +2025,14 @@ export function App() {
   const [statusMessage, setStatusMessage] = useState("Add a Navidrome server to start syncing.");
   const [libraryStatus, setLibraryStatus] = useState<LibraryStatus>(() => (loadStoredConfig() ? "loading" : "idle"));
   const [libraryData, setLibraryData] = useState<LibraryData>(emptyLibraryData);
+  const artistQuery = useQuery({
+    queryKey: config ? navidromeKeys.artists(config) : ["navidrome-artists"],
+    queryFn: config ? ({ signal }) => navidromeClient.artists(config, signal) : skipToken,
+    enabled: status === "connected",
+    retry: false,
+  });
+  const libraryArtists = artistQuery.data ?? emptyArtists;
+  const artistCount = config ? artistQuery.data?.length : 0;
   const [artistImageCache, setArtistImageCache] = useState<ArtistImageCache>({});
   const onArtistImageResolved = useCallback((artistId: string, entry: ArtistImageEntry) => {
     setArtistImageCache((current) => ({ ...current, [artistId]: entry }));
@@ -2529,9 +2539,9 @@ export function App() {
     [libraryData.favorites.albums, libraryData.favorites.artists, libraryData.favorites.songs],
   );
   const artistLookup = useMemo(() => {
-    const artists = [...libraryData.artists, ...libraryData.favorites.artists, ...searchResults.artists];
+    const artists = [...libraryArtists, ...libraryData.favorites.artists, ...searchResults.artists];
     return new Map(artists.map((artist) => [artist.id, artist]));
-  }, [libraryData.artists, libraryData.favorites.artists, searchResults.artists]);
+  }, [libraryArtists, libraryData.favorites.artists, searchResults.artists]);
   const playlistLookup = useMemo(() => {
     const playlists = [...libraryData.playlists, ...searchResults.playlists];
     return new Map(playlists.map((playlist) => [playlist.id, playlist]));
@@ -2880,7 +2890,7 @@ export function App() {
     });
 
     if (enabled) {
-      void sendAnalyticsPing(libraryData)
+      void sendAnalyticsPing(libraryData, artistCount)
         .then(() => preferenceStorage.setItem(ANALYTICS_LAST_PING_KEY, new Date().toISOString()))
         .catch(() => undefined);
     }
@@ -3026,6 +3036,7 @@ export function App() {
       libraryDataRef.current = nextLibrary;
       setConfig(resolvedConfig);
       setForm(resolvedConfig);
+      void queryClient.invalidateQueries({ queryKey: navidromeKeys.artists(resolvedConfig) });
       setStatus("connected");
       setLibraryStatus("ready");
       setStatusMessage(`Connected to ${resolvedConfig.serverUrl}.`);
@@ -4112,6 +4123,7 @@ export function App() {
     libraryScanWasInProgressRef.current = false;
     const catalogKey = config ? libraryCatalogKey(config) : null;
     if (catalogKey) void deleteLibraryCatalog(catalogKey).catch(() => undefined);
+    if (config) queryClient.removeQueries({ queryKey: navidromeKeys.artists(config) });
     catalogHydratedKeyRef.current = "";
     setArtworkCatalogKey("");
     catalogSongsCompleteRef.current = false;
@@ -4249,12 +4261,17 @@ export function App() {
     catalogSongSyncGenerationRef.current += 1;
     setCatalogStatus("hydrating");
 
-    catalogHydrationRef.current = readLibraryCatalog<LibraryData, Song>(catalogKey)
+    catalogHydrationRef.current = readLibraryCatalog<CachedLibraryData, Song>(catalogKey)
       .then((snapshot) => {
         if (cancelled) return;
         if (snapshot?.version === 1) {
-          setLibraryData(snapshot.library);
-          libraryDataRef.current = snapshot.library;
+          const { artists, ...cachedLibrary } = snapshot.library;
+          const artistKey = navidromeKeys.artists(config);
+          if (artists && queryClient.getQueryData(artistKey) === undefined) {
+            queryClient.setQueryData(artistKey, artists, { updatedAt: 1 });
+          }
+          setLibraryData(cachedLibrary);
+          libraryDataRef.current = cachedLibrary;
           songLibraryRef.current = snapshot.songs;
           setSongLibrary(snapshot.songs);
           setArtistImageCache(normalizeArtistImageCache(snapshot.artistImages));
@@ -4283,21 +4300,21 @@ export function App() {
   useEffect(() => {
     if (!config) return;
     const catalogKey = libraryCatalogKey(config);
-    if (catalogHydratedKeyRef.current !== catalogKey) return;
+    if (artworkCatalogKey !== catalogKey) return;
 
     const timer = window.setTimeout(() => {
-      void writeLibraryCatalog<LibraryData, Song>({
+      void writeLibraryCatalog<CachedLibraryData, Song>({
         key: catalogKey,
         version: 1,
         savedAt: new Date().toISOString(),
-        library: libraryData,
+        library: { ...libraryData, artists: artistQuery.data },
         songs: songLibrary,
         artistImages: artistImageCache,
         songsComplete: catalogSongsCompleteRef.current,
       }).catch(() => setCatalogStatus("error"));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [config?.serverUrl, config?.username, libraryData, songLibrary, artistImageCache]);
+  }, [config?.serverUrl, config?.username, artworkCatalogKey, libraryData, songLibrary, artistImageCache, artistQuery.data]);
 
   useEffect(() => {
     if (config) {
@@ -4378,10 +4395,10 @@ export function App() {
 
     if (!shouldPing) return;
 
-    void sendAnalyticsPing(libraryData)
+    void sendAnalyticsPing(libraryData, artistCount)
       .then(() => preferenceStorage.setItem(ANALYTICS_LAST_PING_KEY, new Date().toISOString()))
       .catch(() => undefined);
-  }, [appSettings.analyticsEnabled, config, libraryData, libraryStatus]);
+  }, [appSettings.analyticsEnabled, config, libraryData, libraryStatus, artistCount]);
 
   useEffect(() => {
     if (!rightPanelOpen) return;
@@ -5259,7 +5276,10 @@ export function App() {
               setAlbumViewMode={setAlbumViewMode}
               artistViewMode={artistViewMode}
               setArtistViewMode={setArtistViewMode}
-              artists={libraryData.artists}
+              artists={libraryArtists}
+              artistsLoading={artistQuery.isFetching}
+              artistError={artistQuery.isError && !artistQuery.isFetching ? getErrorMessage(artistQuery.error) : null}
+              onRetryArtists={() => void artistQuery.refetch()}
               artistImageCache={artistImageCache}
               onArtistImageResolved={onArtistImageResolved}
               searchQuery={searchQuery}
@@ -7540,6 +7560,9 @@ function LibraryView({
   artistViewMode,
   setArtistViewMode,
   artists,
+  artistsLoading,
+  artistError,
+  onRetryArtists,
   artistImageCache,
   onArtistImageResolved,
   searchQuery,
@@ -7609,6 +7632,9 @@ function LibraryView({
   artistViewMode: ArtistViewMode;
   setArtistViewMode: (mode: ArtistViewMode) => void;
   artists: Artist[];
+  artistsLoading: boolean;
+  artistError: string | null;
+  onRetryArtists: () => void;
   artistImageCache: ArtistImageCache;
   onArtistImageResolved: (artistId: string, entry: ArtistImageEntry) => void;
   searchQuery: string;
@@ -7855,18 +7881,27 @@ function LibraryView({
             />
           ) : null}
           {activeView === "artists" ? (
-            <ArtistBrowser
-              viewMode={artistViewMode}
-              config={config}
-              artists={artists}
-              artistImageCache={artistImageCache}
-              onArtistImageResolved={onArtistImageResolved}
-              favoriteIds={favoriteIds}
-              favoriteBusyKey={favoriteBusyKey}
-              onToggleFavorite={onToggleFavorite}
-              onOpenArtist={onOpenArtist}
-              onPlayArtist={onPlayArtist}
-            />
+            <>
+              {artistError ? (
+                <StateNotice tone="bad" icon={<AlertCircle size={16} />} title="Artists could not load" text={artistError} actionLabel="Retry" onAction={onRetryArtists} />
+              ) : null}
+              {artistsLoading && !artists.length ? (
+                <EmptyPanel icon={<Loader2 size={20} className="spin" />} text="Loading your artists…" />
+              ) : artists.length || !artistError ? (
+                <ArtistBrowser
+                  viewMode={artistViewMode}
+                  config={config}
+                  artists={artists}
+                  artistImageCache={artistImageCache}
+                  onArtistImageResolved={onArtistImageResolved}
+                  favoriteIds={favoriteIds}
+                  favoriteBusyKey={favoriteBusyKey}
+                  onToggleFavorite={onToggleFavorite}
+                  onOpenArtist={onOpenArtist}
+                  onPlayArtist={onPlayArtist}
+                />
+              ) : null}
+            </>
           ) : null}
           {activeView === "songs" ? (
             songLibraryStatus === "loading" ? (

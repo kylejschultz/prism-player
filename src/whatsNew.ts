@@ -20,6 +20,13 @@ const prismOneHighlights = [
 
 export const WHATS_NEW_RELEASES: WhatsNewRelease[] = [
   {
+    version: "1.2.2",
+    introduction: "Connect to Navidrome even when the artist list takes longer to load.",
+    highlights: [
+      "Albums and playback are available while artists load in the background. If the artist list times out, retry it from the Artists view.",
+    ],
+  },
+  {
     version: "1.2.1",
     introduction: "More reliable startup, complete collaborative artist credits, and the current Prism logo in macOS notifications.",
     highlights: [

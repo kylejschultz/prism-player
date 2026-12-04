@@ -6,11 +6,11 @@ import { navidromeClient, normalizeStructuredLyrics } from "./navidrome.ts";
 
 const config = { serverUrl: "https://fixture.invalid", username: "fixture", password: "fixture-only" };
 
-function clock(t) {
+function clock(t, timeoutMs = 10_000) {
   let expire;
   let cleared = false;
   globalThis.window = {
-    setTimeout(callback, delay) { assert.equal(delay, 10_000); expire = callback; return 1; },
+    setTimeout(callback, delay) { assert.equal(delay, timeoutMs); expire = callback; return 1; },
     clearTimeout(id) { assert.equal(id, 1); cleared = true; },
   };
   t.after(() => { delete globalThis.window; });
@@ -165,4 +165,17 @@ test("album, artist and search responses preserve album-level artists without in
     assert.deepEqual(actual, album);
     assert.equal(Object.hasOwn(actual, 'albumArtists'), false);
   }
+});
+
+test("artist loading times out after 30 seconds with an endpoint-specific error", async (t) => {
+  const timer = clock(t, 30_000);
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    assert.equal(url.pathname, "/rest/getArtists.view");
+    return { ok: true, json: () => untilAborted(signal) };
+  });
+  const pending = navidromeClient.artists(config);
+  await Promise.resolve();
+  timer.expire();
+  await assert.rejects(pending, /getArtists timed out after 30 seconds/);
+  assert.ok(timer.cleared());
 });

@@ -41,3 +41,58 @@ test('native credential failure stays visible and retry preserves first-run form
   await expect(setup).toBeHidden();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('prism-player.navidrome')))).toEqual({ serverUrl: 'https://music.fixture.invalid', username: 'fixture' });
 });
+
+test('a stalled artist list leaves albums available and retries only artists', async ({ page }) => {
+  const artist = { id: 'artist', name: 'Fixture Artist', albumCount: 1 };
+  const album = { id: 'album', name: 'Fixture Album', artist: artist.name, artistId: artist.id, songCount: 0 };
+  const calls = [];
+  const firstArtistResponse = Promise.withResolvers();
+  let artistCalls = 0;
+
+  await page.addInitScript(appVersion => {
+    localStorage.setItem('prism-player.settings', JSON.stringify({ analyticsPromptDismissed: true, lastSeenWhatsNewVersion: appVersion }));
+  }, appVersion);
+  await page.route('https://music.fixture.invalid/**', async route => {
+    const url = new URL(route.request().url());
+    const endpoint = url.pathname.split('/').pop()?.replace('.view', '');
+    calls.push(endpoint);
+    if (endpoint === 'getArtists' && ++artistCalls === 1) {
+      await firstArtistResponse.promise;
+      return route.fulfill({ status: 504 });
+    }
+    const payload = {
+      getAlbumList2: { albumList2: { album: url.searchParams.get('type') === 'alphabeticalByName' ? [album] : [] } },
+      getAlbum: { album: { ...album, song: [] } },
+      getArtists: { artists: { index: [{ name: 'F', artist: [artist] }] } },
+    }[endpoint] || {};
+    return route.fulfill({ json: { 'subsonic-response': { status: 'ok', ...payload } } });
+  });
+
+  try {
+    await page.goto('/');
+    const setup = page.getByRole('dialog', { name: 'Connect Prism to Navidrome' });
+    await setup.getByPlaceholder('https://music.example.com').fill('https://music.fixture.invalid');
+    await setup.getByPlaceholder('Username', { exact: true }).fill('fixture');
+    await setup.getByPlaceholder('Password', { exact: true }).fill('synthetic-only');
+    await setup.getByRole('button', { name: 'Connect Library' }).click();
+    await expect(setup).toBeHidden();
+
+    await page.locator('.sidebar').getByRole('button', { name: 'Albums', exact: true }).click();
+    await expect(page.getByText(album.name, { exact: true })).toBeVisible();
+    await page.locator('.sidebar').getByRole('button', { name: 'Artists', exact: true }).click();
+    await expect(page.getByText('Loading your artists…')).toBeVisible();
+    expect(artistCalls).toBe(1);
+    firstArtistResponse.resolve();
+
+    await expect(page.getByText('Artists could not load')).toBeVisible();
+    expect(artistCalls).toBe(1);
+    const albumListCalls = calls.filter(endpoint => endpoint === 'getAlbumList2').length;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByText(artist.name, { exact: true })).toBeVisible();
+    await expect(page.getByText('Artists could not load')).toBeHidden();
+    expect(artistCalls).toBe(2);
+    expect(calls.filter(endpoint => endpoint === 'getAlbumList2')).toHaveLength(albumListCalls);
+  } finally {
+    firstArtistResponse.resolve();
+  }
+});

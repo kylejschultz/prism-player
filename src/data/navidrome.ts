@@ -82,12 +82,16 @@ function buildUrl(config: NavidromeConfig, endpoint: string, params: Record<stri
   return url;
 }
 
-async function request<T>(config: NavidromeConfig, endpoint: string, params: Record<string, string | string[]> = {}, signal?: AbortSignal): Promise<T> {
+async function request<T>(config: NavidromeConfig, endpoint: string, params: Record<string, string | string[]> = {}, signal?: AbortSignal, timeoutMs = 10_000): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
-  const timeout = window.setTimeout(abort, 10_000);
+  let timedOut = false;
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    abort();
+  }, timeoutMs);
   try {
     const response = await fetch(buildUrl(config, endpoint, params), { signal: controller.signal });
     if (!response.ok) throw new Error(`Server returned HTTP ${response.status}.`);
@@ -96,6 +100,9 @@ async function request<T>(config: NavidromeConfig, endpoint: string, params: Rec
     if (!subsonic) throw new Error("Response was not a Subsonic API payload.");
     if (subsonic.status === "failed") throw new Error(subsonic.error?.message ?? "Navidrome rejected the request.");
     return subsonic as T;
+  } catch (error) {
+    if (timedOut) throw Object.assign(new Error(`Navidrome request ${endpoint} timed out after ${timeoutMs / 1_000} seconds.`), { cause: error });
+    throw error;
   } finally {
     window.clearTimeout(timeout);
     signal?.removeEventListener("abort", abort);
@@ -116,6 +123,7 @@ async function fetchAlbums(config: NavidromeConfig): Promise<Album[]> {
 export const navidromeKeys = {
   root: (config: NavidromeConfig) => ["navidrome", config.serverUrl, config.username] as const,
   library: (config: NavidromeConfig) => [...navidromeKeys.root(config), "library"] as const,
+  artists: (config: NavidromeConfig) => ["navidrome-artists", config.serverUrl, config.username] as const,
   album: (config: NavidromeConfig, id: string) => [...navidromeKeys.root(config), "album", id] as const,
   artist: (config: NavidromeConfig, id: string) => [...navidromeKeys.root(config), "artist", id] as const,
   artistInfo: (config: NavidromeConfig, id: string) => [...navidromeKeys.root(config), "artistInfo", id] as const,
@@ -157,17 +165,20 @@ export const navidromeClient = {
   async scanStatus(config: NavidromeConfig) {
     return (await request<{ scanStatus?: { scanning?: boolean; lastScan?: string | number } }>(config, "getScanStatus")).scanStatus ?? null;
   },
+  async artists(config: NavidromeConfig, signal?: AbortSignal): Promise<Artist[]> {
+    const response = await request<{ artists?: { index?: Array<{ artist?: Artist[] }> } }>(config, "getArtists", {}, signal, 30_000);
+    return response.artists?.index?.flatMap((index) => index.artist ?? []) ?? [];
+  },
   async library(config: NavidromeConfig): Promise<LibraryData> {
-    const [albums, newest, recent, frequent, artists, playlists, starred] = await Promise.all([
+    const [albums, newest, recent, frequent, playlists, starred] = await Promise.all([
       fetchAlbums(config),
       request<{ albumList2?: { album?: Album[] } }>(config, "getAlbumList2", { type: "newest", size: "60" }),
       request<{ albumList2?: { album?: Album[] } }>(config, "getAlbumList2", { type: "recent", size: "60" }),
       request<{ albumList2?: { album?: Album[] } }>(config, "getAlbumList2", { type: "frequent", size: "60" }),
-      request<{ artists?: { index?: Array<{ artist?: Artist[] }> } }>(config, "getArtists"),
       request<{ playlists?: { playlist?: Playlist[] } }>(config, "getPlaylists").catch(() => null),
       request<{ starred2?: { artist?: Artist[]; album?: Album[]; song?: Song[] } }>(config, "getStarred2").catch(() => null),
     ]);
-    return { albums, recentAlbums: newest.albumList2?.album ?? [], recentlyPlayedAlbums: recent.albumList2?.album ?? [], frequentAlbums: frequent.albumList2?.album ?? [], artists: artists.artists?.index?.flatMap((index) => index.artist ?? []) ?? [], playlists: playlists?.playlists?.playlist ?? [], favorites: { artists: starred?.starred2?.artist ?? [], albums: starred?.starred2?.album ?? [], songs: starred?.starred2?.song ?? [] } };
+    return { albums, recentAlbums: newest.albumList2?.album ?? [], recentlyPlayedAlbums: recent.albumList2?.album ?? [], frequentAlbums: frequent.albumList2?.album ?? [], playlists: playlists?.playlists?.playlist ?? [], favorites: { artists: starred?.starred2?.artist ?? [], albums: starred?.starred2?.album ?? [], songs: starred?.starred2?.song ?? [] } };
   },
   async album(config: NavidromeConfig, id: string) { return (await request<{ album: AlbumDetail }>(config, "getAlbum", { id })).album; },
   async artist(config: NavidromeConfig, id: string): Promise<ArtistDetail> {
