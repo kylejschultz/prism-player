@@ -24,6 +24,7 @@ export const WHATS_NEW_RELEASES: WhatsNewRelease[] = [
     introduction: "Connect to Navidrome even when the artist list takes longer to load.",
     highlights: [
       "Albums and playback are available while artists load in the background. If the artist list times out, retry it from the Artists view.",
+      "Export a troubleshooting report from Settings or the setup error screen. The report includes request timings and sync progress from the current session.",
     ],
   },
   {

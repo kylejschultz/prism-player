@@ -136,3 +136,65 @@ test('a stalled artist list leaves a paginated library available and retries onl
     firstArtistResponse.resolve();
   }
 });
+
+test('diagnostics export retains failed attempts without exposing connection data', async ({ page }) => {
+  const server = 'https://private-server.fixture.invalid';
+  const username = 'private-fixture-user';
+  const password = 'private-fixture-password';
+  const serverError = 'private upstream details';
+  const album = { id: 'private-album-id', name: 'Private album name', songCount: 1 };
+  let rejectLogin = true;
+
+  await page.addInitScript(appVersion => {
+    localStorage.setItem('prism-player.settings', JSON.stringify({ analyticsPromptDismissed: true, lastSeenWhatsNewVersion: appVersion }));
+  }, appVersion);
+  await page.route(`${server}/**`, async route => {
+    const url = new URL(route.request().url());
+    const endpoint = url.pathname.split('/').pop()?.replace('.view', '');
+    if (endpoint === 'ping' && rejectLogin) {
+      return route.fulfill({ json: { 'subsonic-response': { status: 'failed', error: { message: serverError, code: 40 } } } });
+    }
+    const payload = {
+      getAlbumList2: { albumList2: { album: url.searchParams.get('type') === 'alphabeticalByName' ? [album] : [] } },
+      getAlbum: { album: { ...album, song: [{ id: 'private-track-id', title: 'Private track title' }] } },
+    }[endpoint] || {};
+    return route.fulfill({ json: { 'subsonic-response': { status: 'ok', ...payload } } });
+  });
+
+  async function readDiagnostics(button) {
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    expect(download.suggestedFilename()).toBe('prism-diagnostics.json');
+    const content = readFileSync(await download.path(), 'utf8');
+    for (const secret of [server, username, password, serverError, album.id, album.name, 'private-track-id', 'Private track title']) {
+      expect(content).not.toContain(secret);
+    }
+    return JSON.parse(content);
+  }
+
+  await page.goto('/');
+  const setup = page.getByRole('dialog', { name: 'Connect Prism to Navidrome' });
+  await setup.getByPlaceholder('https://music.example.com').fill(server);
+  await setup.getByPlaceholder('Username', { exact: true }).fill(username);
+  await setup.getByPlaceholder('Password', { exact: true }).fill(password);
+  await setup.getByRole('button', { name: 'Connect Library' }).click();
+  const failed = await readDiagnostics(setup.getByRole('button', { name: 'Export diagnostics' }));
+  expect(failed.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event: 'navidrome.request', endpoint: 'ping', outcome: 'api_error', status: 200, apiCode: 40 }),
+    expect.objectContaining({ event: 'library.refresh', phase: 'failed', source: 'connect' }),
+  ]));
+
+  rejectLogin = false;
+  await setup.getByRole('button', { name: 'Connect Library' }).click();
+  await expect(setup).toBeHidden();
+  await page.locator('.sidebar').getByRole('button', { name: 'Songs', exact: true }).click();
+  await expect(page.getByText('Private track title', { exact: true })).toBeVisible();
+  await page.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+  const recovered = await readDiagnostics(page.getByRole('button', { name: 'Export diagnostics' }));
+  expect(recovered.app.version).toBe(appVersion);
+  expect(recovered.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event: 'navidrome.request', endpoint: 'ping', outcome: 'api_error' }),
+    expect.objectContaining({ event: 'navidrome.request', endpoint: 'getAlbumList2', listType: 'alphabeticalByName', offset: 0, albumCount: 1, outcome: 'ok' }),
+    expect.objectContaining({ event: 'library.refresh', phase: 'complete', source: 'connect', albums: 1 }),
+    expect.objectContaining({ event: 'catalog.sync', phase: 'complete', songs: 1 }),
+  ]));
+});

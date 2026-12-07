@@ -1,3 +1,4 @@
+import { recordDiagnostic } from "./diagnostics";
 import type { ArtistImageEntry } from "./artistArtwork";
 
 /**
@@ -50,12 +51,24 @@ async function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStor
   }
 }
 
+async function measureCatalogStorage<T>(operation: "read" | "write", run: () => Promise<T>, songs?: number) {
+  const startedAt = performance.now();
+  let outcome: "ok" | "error" = "error";
+  try {
+    const result = await run();
+    outcome = "ok";
+    return result;
+  } finally {
+    recordDiagnostic({ event: "catalog.storage", operation, outcome, durationMs: Math.round(performance.now() - startedAt), songs });
+  }
+}
+
 export async function readLibraryCatalog<TLibrary, TSong>(key: string) {
-  return withStore<LibraryCatalogSnapshot<TLibrary, TSong> | undefined>("readonly", (store) => store.get(key));
+  return measureCatalogStorage("read", () => withStore<LibraryCatalogSnapshot<TLibrary, TSong> | undefined>("readonly", (store) => store.get(key)));
 }
 
 export async function writeLibraryCatalog<TLibrary, TSong>(snapshot: LibraryCatalogSnapshot<TLibrary, TSong>) {
-  await withStore<IDBValidKey>("readwrite", (store) => store.put(snapshot));
+  await measureCatalogStorage("write", () => withStore<IDBValidKey>("readwrite", (store) => store.put(snapshot)), snapshot.songs.length);
 }
 
 export async function deleteLibraryCatalog(key: string) {

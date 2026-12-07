@@ -1,3 +1,4 @@
+import { recordNavidromeRequest, type RequestOutcome } from "../diagnostics.ts";
 import type {
   Album,
   AlbumDetail,
@@ -87,6 +88,11 @@ async function request<T>(config: NavidromeConfig, endpoint: string, params: Rec
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
+  const startedAt = performance.now();
+  let outcome: RequestOutcome = "network_error";
+  let status: number | undefined;
+  let albumCount: number | undefined;
+  let apiCode: number | undefined;
   let timedOut = false;
   const timeout = window.setTimeout(() => {
     timedOut = true;
@@ -94,16 +100,40 @@ async function request<T>(config: NavidromeConfig, endpoint: string, params: Rec
   }, timeoutMs);
   try {
     const response = await fetch(buildUrl(config, endpoint, params), { signal: controller.signal });
-    if (!response.ok) throw new Error(`Server returned HTTP ${response.status}.`);
+    status = response.status;
+    if (!response.ok) {
+      outcome = "http_error";
+      throw new Error(`Server returned HTTP ${response.status}.`);
+    }
+    outcome = "invalid_response";
     const body = await response.json() as Record<string, unknown>;
-    const subsonic = body["subsonic-response"] as { status?: string; error?: { message?: string } } | undefined;
+    const subsonic = body["subsonic-response"] as {
+      status?: string;
+      error?: { message?: string; code?: unknown };
+      albumList2?: { album?: unknown[] };
+    } | undefined;
     if (!subsonic) throw new Error("Response was not a Subsonic API payload.");
-    if (subsonic.status === "failed") throw new Error(subsonic.error?.message ?? "Navidrome rejected the request.");
+    if (subsonic.status === "failed") {
+      outcome = "api_error";
+      const code = subsonic.error?.code;
+      if (typeof code === "number" && Number.isSafeInteger(code)) apiCode = code;
+      throw new Error(subsonic.error?.message ?? "Navidrome rejected the request.");
+    }
+    if (endpoint === "getAlbumList2") {
+      const albums = subsonic.albumList2?.album;
+      albumCount = Array.isArray(albums) ? albums.length : 0;
+    }
+    outcome = "ok";
     return subsonic as T;
   } catch (error) {
-    if (timedOut) throw Object.assign(new Error(`Navidrome request ${endpoint} timed out after ${timeoutMs / 1_000} seconds.`), { cause: error });
+    if (timedOut) {
+      outcome = "timeout";
+      throw Object.assign(new Error(`Navidrome request ${endpoint} timed out after ${timeoutMs / 1_000} seconds.`), { cause: error });
+    }
+    if (signal?.aborted) outcome = "cancelled";
     throw error;
   } finally {
+    recordNavidromeRequest(endpoint, params, outcome, performance.now() - startedAt, status, albumCount, apiCode);
     window.clearTimeout(timeout);
     signal?.removeEventListener("abort", abort);
   }

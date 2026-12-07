@@ -3,6 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "r
 import { invoke } from "@tauri-apps/api/core";
 import { AlbumArtworkContext, useAlbumArtwork } from "./albumArtwork";
 import { getErrorMessage } from "./errorMessage";
+import { downloadDiagnostics, recordDiagnostic } from "./diagnostics";
 import { listen } from "@tauri-apps/api/event";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1806,7 +1807,7 @@ async function fetchAlbumDetail(config: NavidromeConfig, albumId: string): Promi
 async function fetchSongLibrary(
   config: NavidromeConfig,
   albums: Album[],
-  onProgress?: (completed: number, total: number) => void,
+  onProgress?: (completed: number, total: number, songs: number) => void,
   onSongs?: (songs: Song[]) => void,
 ) {
   const songs: Song[] = [];
@@ -1814,9 +1815,9 @@ async function fetchSongLibrary(
 
   for (let index = 0; index < albums.length; index += batchSize) {
     const batch = albums.slice(index, index + batchSize);
-    const details = await Promise.all(batch.map((album) => fetchAlbumDetail(config, album.id)));
+    const details = await Promise.all(batch.map((album) => navidromeClient.album(config, album.id)));
     songs.push(...details.flatMap((album) => album.song ?? []));
-    onProgress?.(Math.min(index + batch.length, albums.length), albums.length);
+    onProgress?.(Math.min(index + batch.length, albums.length), albums.length, songs.length);
     onSongs?.(sortSongs(songs, "title", "asc"));
   }
 
@@ -2970,6 +2971,15 @@ export function App() {
     const sync = (async () => {
       await previousSync;
       if (!isCurrent()) return;
+      const startedAt = performance.now();
+      let completedAlbums = 0;
+      let songCount = 0;
+      const reportSync = (phase: "started" | "progress" | "complete" | "failed" | "superseded") =>
+        recordDiagnostic({
+          event: "catalog.sync", phase, completedAlbums, totalAlbums: albums.length, songs: songCount,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
+      reportSync("started");
       const hasCachedSongs = songLibraryRef.current.length > 0;
       setCatalogStatus("syncing");
       setCatalogProgress({ completed: 0, total: albums.length });
@@ -2979,8 +2989,11 @@ export function App() {
         const songs = await fetchSongLibrary(
           syncConfig,
           albums,
-          (completed, total) => {
+          (completed, total, songs) => {
             if (!isCurrent()) throw new Error("Catalog refresh superseded.");
+            completedAlbums = completed;
+            songCount = songs;
+            if (completed === Math.min(10, total) || completed % 100 === 0) reportSync("progress");
             setCatalogProgress({ completed, total });
           },
           (nextSongs) => {
@@ -2990,14 +3003,22 @@ export function App() {
             setSongLibraryStatus("ready");
           },
         );
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          reportSync("superseded");
+          return;
+        }
+        reportSync("complete");
         songLibraryRef.current = songs;
         setSongLibrary(songs);
         setSongLibraryStatus("ready");
         catalogSongsCompleteRef.current = true;
         setCatalogStatus("ready");
       } catch {
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          reportSync("superseded");
+          return;
+        }
+        reportSync("failed");
         // Preserve usable songs; a later refresh or Songs visit retries.
         setSongLibraryStatus(songLibraryRef.current.length ? "ready" : "error");
         setCatalogStatus("error");
@@ -3015,6 +3036,9 @@ export function App() {
 
     const refreshGeneration = libraryRefreshGenerationRef.current;
     libraryRefreshInFlightRef.current = true;
+    const startedAt = performance.now();
+    const source = savePassword ? "connect" : "refresh";
+    recordDiagnostic({ event: "library.refresh", phase: "started", source });
 
     setStatus("checking");
     if (libraryDataRef.current.albums.length === 0) setLibraryStatus("loading");
@@ -3043,10 +3067,17 @@ export function App() {
       libraryScanWasInProgressRef.current = Boolean(scanStatus?.scanning);
       const lastScan = scanTimestamp(scanStatus?.lastScan);
       if (lastScan) lastLibraryScanRef.current = lastScan;
+      recordDiagnostic({
+        event: "library.refresh", phase: "complete", source, albums: nextLibrary.albums.length,
+        durationMs: Math.round(performance.now() - startedAt),
+      });
       void syncFullSongCatalog(resolvedConfig, nextLibrary.albums, true);
       return true;
     } catch (error) {
       if (refreshGeneration !== libraryRefreshGenerationRef.current) return false;
+      recordDiagnostic({
+        event: "library.refresh", phase: "failed", source, durationMs: Math.round(performance.now() - startedAt),
+      });
 
       setStatus("error");
       if (libraryDataRef.current.albums.length) {
@@ -6886,6 +6917,8 @@ function SettingsView({
           />
           <span>Show shared playlists in the Playlists menu</span>
         </label>
+        <p className="settings-note">Download timings and error codes from this session for troubleshooting.</p>
+        <DiagnosticsExportButton />
       </section>
 
       <section className="settings-panel settings-section" id="settings-panel-playback" aria-labelledby="settings-playback-title">
@@ -7126,6 +7159,18 @@ function SettingsView({
   );
 }
 
+function DiagnosticsExportButton() {
+  return (
+    <button
+      className="secondary-button compact-button"
+      type="button"
+      onClick={() => downloadDiagnostics({ version: APP_VERSION, build: APP_COMMIT_SHA, platform: getRuntimePlatform() })}
+    >
+      <Download size={16} /> Export diagnostics
+    </button>
+  );
+}
+
 function FirstRunWizard({
   form,
   setForm,
@@ -7189,6 +7234,7 @@ function FirstRunWizard({
         </form>
 
         <p className={`wizard-status ${status === "error" ? "bad" : ""}`}>{statusMessage}</p>
+        {status === "error" ? <DiagnosticsExportButton /> : null}
         {catalogStatus === "syncing" && catalogProgress ? (
           <p className="wizard-status">Building local catalog: {catalogProgress.completed} of {catalogProgress.total} albums.</p>
         ) : null}
